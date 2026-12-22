@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "org.javamaster.mybatis.tools"
-version = "2.8.0"
+version = "2.8.1"
 
 repositories {
     maven { url = URI("https://maven.aliyun.com/nexus/content/groups/public/") }

@@ -4,7 +4,6 @@ import com.intellij.openapi.util.TextRange
 import com.intellij.psi.*
 import com.intellij.psi.util.PropertyUtil
 import com.intellij.psi.util.PsiTreeUtil
-import org.apache.commons.collections.CollectionUtils
 import org.javamaster.mybatis.tools.utils.PsiUtils
 import org.javamaster.mybatis.tools.utils.ReferenceUtils
 import java.util.*
@@ -67,7 +66,7 @@ class OgnlMethodFieldNameReference(
             return false
         }
 
-        if (!CollectionUtils.isEqualCollection(nameLevels, other.nameLevels)) {
+        if (nameLevels != other.nameLevels) {
             return false
         }
 

@@ -9,7 +9,6 @@ import com.intellij.psi.util.PropertyUtil
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.psi.xml.XmlElement
 import com.intellij.util.xml.DomUtil
-import org.apache.commons.collections.CollectionUtils
 import org.javamaster.mybatis.tools.utils.MapperUtil
 import org.javamaster.mybatis.tools.utils.OgnlReferenceUtils
 import java.util.*
@@ -79,7 +78,7 @@ class OgnlFieldNameReference(
             return false
         }
 
-        if (!CollectionUtils.isEqualCollection(nameLevels, other.nameLevels)) {
+        if (nameLevels != other.nameLevels) {
             return false
         }
 
