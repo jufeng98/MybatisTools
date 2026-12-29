@@ -18,22 +18,29 @@ object SqlInjector {
         registrar.startInjecting(SqlLanguage.INSTANCE)
     }
 
+    /**
+     * 注入 SQL 片段到 host 的指定范围内, 返回是否实际调用过 addPlace
+     */
     fun injectSqlLangIntoXmlText(
         registrar: MultiHostRegistrar,
         host: PsiLanguageInjectionHost,
         next: XmlText?,
         text: String,
         myBatisParams: List<MyBatisParam>,
-    ) {
+    ): Boolean {
         val variablePrefix = calVariablePrefix(host, next)
 
         var lastVariableRangeEndOffset = 0
+        var added = false
 
         for (myBatisParam in myBatisParams) {
             val nameRange = myBatisParam.nameRange
             val range = TextRange.create(lastVariableRangeEndOffset, nameRange.startOffset)
 
-            registrar.addPlace(variablePrefix, nameRange.substring(text), host, range)
+            if (range.length > 0) {
+                registrar.addPlace(variablePrefix, nameRange.substring(text), host, range)
+                added = true
+            }
 
             lastVariableRangeEndOffset = nameRange.endOffset
         }
@@ -46,7 +53,10 @@ object SqlInjector {
 
         if (range.length > 0) {
             registrar.addPlace(prefix ?: variablePrefix, suffix, host, range)
+            added = true
         }
+
+        return added
     }
 
     private fun calVariablePrefix(host: PsiLanguageInjectionHost, next: XmlText?): String? {

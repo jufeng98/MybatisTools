@@ -17,6 +17,20 @@ class MyBatisXmlSqlHighlightErrorFilter : HighlightErrorFilter() {
      * 抑制 sql 标签里的 sql 语法错误
      */
     override fun shouldHighlightErrorElement(element: PsiErrorElement): Boolean {
+        // 异步高亮期间注入的 SQL VirtualFileWindow 可能已失效, 此时访问 language/project 会抛异常
+        if (!element.isValid) {
+            return true
+        }
+
+        return try {
+            doShouldHighlightErrorElement(element)
+        } catch (_: Exception) {
+            // PSI 在判断过程中被并发失效, 不抑制错误直接放行
+            true
+        }
+    }
+
+    private fun doShouldHighlightErrorElement(element: PsiErrorElement): Boolean {
         val language = element.language
         val project = element.project
 

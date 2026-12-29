@@ -9,6 +9,7 @@ import com.intellij.lang.ognl.OgnlLanguage
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiInvalidElementAccessException
 import com.intellij.psi.PsiLanguageInjectionHost
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.psi.xml.XmlTag
@@ -30,6 +31,10 @@ class MybatisMultiHostInjector : MultiHostInjector {
     private val tagNames = setOf("sql", "select", "insert", "update", "delete", "statement")
 
     override fun getLanguagesToInject(registrar: MultiHostRegistrar, context: PsiElement) {
+        if (!context.isValid) {
+            return
+        }
+
         if (!MapperUtils.isElementWithinMybatisFile(context)) {
             return
         }
@@ -53,20 +58,17 @@ class MybatisMultiHostInjector : MultiHostInjector {
 
         val allMyBatisParams = mutableListOf<Pair<List<MyBatisParam>, XmlText>>()
         val otherMyBatisParams = mutableListOf<Pair<List<MyBatisParam>, XmlText>>()
+        val sqlTargets = mutableListOf<SqlInjectTarget>()
+        val visited = mutableSetOf<String>()
 
         try {
-            if (databasePluginAvailable) {
-                SqlInjector.startInjectSql(registrar)
-            }
-
-            val visited = mutableSetOf<String>()
-
-            injectXmlTexts(xmlTexts, mapper, allMyBatisParams, otherMyBatisParams, visited, registrar)
-        } finally {
-            if (databasePluginAvailable) {
-                registrar.doneInjecting()
-            }
+            collectXmlTexts(xmlTexts, mapper, allMyBatisParams, otherMyBatisParams, sqlTargets, visited)
+        } catch (_: PsiInvalidElementAccessException) {
+            // 枚举过程中 PSI 被并发修改, 放弃本次注入
+            return
         }
+
+        injectSqlTargets(sqlTargets, registrar)
 
         allMyBatisParams.forEach {
             val paramRanges = it.first
@@ -75,49 +77,57 @@ class MybatisMultiHostInjector : MultiHostInjector {
             }
 
             val injectionHost = it.second as PsiLanguageInjectionHost
+            if (!injectionHost.isValid) {
+                return@forEach
+            }
 
-            injectLangToParams(paramRanges, registrar, injectionHost)
+            try {
+                injectLangToParams(paramRanges, registrar, injectionHost)
+            } catch (_: PsiInvalidElementAccessException) {
+                // 注入过程中 PSI 被并发修改, 跳过该 XmlText
+            }
         }
     }
 
-    private fun injectXmlTexts(
+    /**
+     * 只收集参数和需要注入 SQL 的位置, 不直接操作 registrar,
+     * 这样即使中途 PSI 失效也不会留下 startInjecting 后未 addPlace 的 registrar 状态
+     */
+    private fun collectXmlTexts(
         xmlTexts: Collection<XmlText>,
         mapper: Mapper?,
         allMyBatisParams: MutableList<Pair<List<MyBatisParam>, XmlText>>,
         otherMyBatisParams: MutableList<Pair<List<MyBatisParam>, XmlText>>,
+        sqlTargets: MutableList<SqlInjectTarget>,
         visited: MutableSet<String>,
-        registrar: MultiHostRegistrar,
     ) {
-        xmlTexts.forEachIndexed { index, it ->
-            val text = it.text
+        xmlTexts.forEachIndexed { index, xmlText ->
+            val text = xmlText.text
 
             val variablesRanges = collectParamRanges(text)
 
-            allMyBatisParams.add(Pair(variablesRanges, it))
+            allMyBatisParams.add(Pair(variablesRanges, xmlText))
 
-            if (!databasePluginAvailable) {
-                return@forEachIndexed
+            // 空文本没有任何可注入的 SQL 片段
+            if (databasePluginAvailable && text.isNotEmpty()) {
+                val next = PsiUtils.getNextNotBlankXmlText(xmlTexts, index + 1)
+
+                sqlTargets.add(SqlInjectTarget(xmlText as PsiLanguageInjectionHost, next, text, variablesRanges))
             }
 
-            val next = PsiUtils.getNextNotBlankXmlText(xmlTexts, index + 1)
-
-            SqlInjector.injectSqlLangIntoXmlText(registrar, it as PsiLanguageInjectionHost, next, text, variablesRanges)
-
-            val nextSibling = it.nextSibling
-            if (nextSibling is XmlTag) {
-                if (nextSibling.name == "include") {
-                    injectIncludeRelateSqlTag(nextSibling, mapper, otherMyBatisParams, visited, registrar)
-                }
+            val nextSibling = xmlText.nextSibling
+            if (nextSibling is XmlTag && nextSibling.name == "include") {
+                collectIncludeRelateSqlTag(nextSibling, mapper, otherMyBatisParams, sqlTargets, visited)
             }
         }
     }
 
-    private fun injectIncludeRelateSqlTag(
+    private fun collectIncludeRelateSqlTag(
         includeXmlTag: XmlTag,
         mapper: Mapper?,
         otherMyBatisParams: MutableList<Pair<List<MyBatisParam>, XmlText>>,
+        sqlTargets: MutableList<SqlInjectTarget>,
         visited: MutableSet<String>,
-        registrar: MultiHostRegistrar,
     ) {
         mapper ?: return
 
@@ -138,7 +148,34 @@ class MybatisMultiHostInjector : MultiHostInjector {
             return
         }
 
-        injectXmlTexts(sqlXmlTexts, mapper, otherMyBatisParams, mutableListOf(), visited, registrar)
+        collectXmlTexts(sqlXmlTexts, mapper, otherMyBatisParams, mutableListOf(), sqlTargets, visited)
+    }
+
+    private fun injectSqlTargets(targets: List<SqlInjectTarget>, registrar: MultiHostRegistrar) {
+        if (targets.isEmpty()) {
+            return
+        }
+
+        SqlInjector.startInjectSql(registrar)
+
+        var added = false
+        try {
+            for (target in targets) {
+                if (SqlInjector.injectSqlLangIntoXmlText(
+                        registrar, target.host, target.next, target.text, target.params
+                    )
+                ) {
+                    added = true
+                }
+            }
+        } catch (_: PsiInvalidElementAccessException) {
+            // 注入过程中 PSI 被并发修改, 忽略本次注入
+        } finally {
+            // 只有真正 addPlace 过才能调用 doneInjecting, 否则平台会抛 "Seems you haven't called addPlace()"
+            if (added) {
+                registrar.doneInjecting()
+            }
+        }
     }
 
     private fun injectLangToParams(
@@ -240,6 +277,13 @@ class MybatisMultiHostInjector : MultiHostInjector {
     }
 
 }
+
+data class SqlInjectTarget(
+    val host: PsiLanguageInjectionHost,
+    val next: XmlText?,
+    val text: String,
+    val params: List<MyBatisParam>,
+)
 
 data class MyBatisParam(
     /** 参数名部分，注入 OGNL；也是 addPlace 的 place 范围 */
